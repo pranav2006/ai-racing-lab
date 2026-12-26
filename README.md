@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # AI Racing Lab
 
 An open-source, browser-first autonomous motorsport research playground. The initial release is a playable 2D prototype; the architecture is intended to grow toward multi-track reinforcement learning, camera-based driving, 2.5D/3D circuits, and a community track editor.
@@ -73,3 +74,6 @@ simulation/     Simulation architecture notes
 ## License
 
 MIT for original project code. Third-party datasets, circuit geometry, fonts, and assets must retain their respective licenses and attribution. No official Formula One affiliation is implied.
+=======
+# ai-racing-lab
+>>>>>>> 24887550845518658f36a340476cf9337192a0cb
