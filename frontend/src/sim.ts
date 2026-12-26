@@ -1,89 +1,714 @@
-export type Vec = { x:number; y:number }
-export type Track = { id:string; name:string; width:number; points:Vec[]; color:string; description:string }
-export type Car = { x:number; y:number; heading:number; speed:number; yawRate:number; steer:number; throttle:number; brake:number; offTrack:boolean; progress:number; lap:number; lapTime:number; bestLap:number; lastLap:number; crashed:boolean }
-export type Telemetry = { offset:number; headingError:number; curvature:number; lookahead:Vec[]; lateralAccel:number; grip:number }
 
-const ellipse = (rx:number, ry:number, n=180, wobble=0) => Array.from({length:n},(_,i)=>{
-  const a=i/n*Math.PI*2
-  const r=1+wobble*Math.sin(3*a+0.4)+wobble*.45*Math.cos(5*a)
-  return {x:Math.cos(a)*rx*r,y:Math.sin(a)*ry*r}
-})
-const technical = ():Vec[] => {
-  const raw = [
-    [0,-205],[95,-205],[165,-175],[205,-105],[185,-40],[125,0],[190,65],[185,145],[120,195],
-    [35,180],[-10,120],[-80,155],[-165,150],[-210,90],[-180,20],[-110,-5],[-135,-95],[-90,-165]
-  ]
-  return raw.map(([x,y])=>({x,y}))
+export type Vec = { x: number; y: number }
+
+export type Track = {
+  id: string
+  name: string
+  width: number
+  points: Vec[]
+  color: string
+  description: string
 }
-const monzaLike = ():Vec[] => {
-  const raw = [
-    [0,-220],[110,-220],[195,-205],[220,-150],[195,-95],[90,-75],[70,-25],[190,0],[215,65],
-    [175,120],[75,115],[30,70],[-35,65],[-65,125],[-150,145],[-210,100],[-200,35],[-130,0],
-    [-165,-70],[-145,-155],[-65,-205]
-  ]
-  return raw.map(([x,y])=>({x,y}))
+
+export type Car = {
+  x: number
+  y: number
+  heading: number
+
+  // Vehicle dynamics (body coordinates)
+  vx: number
+  vy: number
+  speed: number
+  yawRate: number
+
+  steer: number
+  throttle: number
+  brake: number
+
+  offTrack: boolean
+  progress: number
+  lap: number
+  lapTime: number
+  bestLap: number
+  lastLap: number
+  crashed: boolean
 }
-export const TRACKS:Track[] = [
-  {id:'club-oval',name:'Club Oval',width:78,points:ellipse(260,170,180,0.025),color:'#a8b3c4',description:'Wide, flowing corners · ideal for learning the controls'},
-  {id:'technical',name:'Technical GP',width:68,points:technical(),color:'#a8b3c4',description:'Tight turns, direction changes and hairpins'},
-  {id:'temple',name:'Temple GP',width:72,points:monzaLike(),color:'#a8b3c4',description:'Long straights linked by heavy braking zones'}
+
+export type Telemetry = {
+  offset: number
+  headingError: number
+  curvature: number
+  lookahead: Vec[]
+  lateralAccel: number
+  grip: number
+  slipAngle: number
+  gripUtilization: number
+}
+
+export type DriverInput = {
+  steer: number
+  throttle: number
+  brake: number
+}
+
+export type TrackGeometry = {
+  points: Vec[]
+  cumulativeLengths: number[]
+  totalLength: number
+}
+
+export type TrackPosition = {
+  idx: number
+  offset: number
+  tangent: Vec
+  normal: Vec
+  distance: number
+  s: number
+  progress: number
+  point: Vec
+  totalLength: number
+}
+
+// --------------------------------------------------
+// TRACK DEFINITIONS
+// --------------------------------------------------
+
+const ellipse = (
+  rx: number,
+  ry: number,
+  n = 180,
+  wobble = 0
+): Vec[] =>
+  Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2
+    const r =
+      1 +
+      wobble * Math.sin(3 * a + 0.4) +
+      wobble * 0.45 * Math.cos(5 * a)
+
+    return {
+      x: Math.cos(a) * rx * r,
+      y: Math.sin(a) * ry * r
+    }
+  })
+
+const technical = (): Vec[] => {
+  const raw = [
+    [0, -205], [95, -205], [165, -175], [205, -105],
+    [185, -40], [125, 0], [190, 65], [185, 145],
+    [120, 195], [35, 180], [-10, 120], [-80, 155],
+    [-165, 150], [-210, 90], [-180, 20], [-110, -5],
+    [-135, -95], [-90, -165]
+  ]
+
+  return raw.map(([x, y]) => ({ x, y }))
+}
+
+const monzaLike = (): Vec[] => {
+  const raw = [
+    [0, -220], [110, -220], [195, -205], [220, -150],
+    [195, -95], [90, -75], [70, -25], [190, 0],
+    [215, 65], [175, 120], [75, 115], [30, 70],
+    [-35, 65], [-65, 125], [-150, 145], [-210, 100],
+    [-200, 35], [-130, 0], [-165, -70], [-145, -155],
+    [-65, -205]
+  ]
+
+  return raw.map(([x, y]) => ({ x, y }))
+}
+
+export const TRACKS: Track[] = [
+  {
+    id: 'club-oval',
+    name: 'Club Oval',
+    width: 78,
+    points: ellipse(260, 170, 180, 0.025),
+    color: '#a8b3c4',
+    description: 'Wide, flowing corners · ideal for learning the controls'
+  },
+  {
+    id: 'technical',
+    name: 'Technical GP',
+    width: 68,
+    points: technical(),
+    color: '#a8b3c4',
+    description: 'Tight turns, direction changes and hairpins'
+  },
+  {
+    id: 'temple',
+    name: 'Temple GP',
+    width: 72,
+    points: monzaLike(),
+    color: '#a8b3c4',
+    description: 'Long straights linked by heavy braking zones'
+  }
 ]
 
-export function sampleTrack(track:Track, count=600):Vec[] {
-  const p=track.points, n=p.length, out:Vec[]=[]
-  for(let i=0;i<count;i++){
-    const t=i/count*n, j=Math.floor(t), u=t-j
-    const p0=p[(j-1+n)%n],p1=p[j%n],p2=p[(j+1)%n],p3=p[(j+2)%n]
-    const cat=(a:number,b:number,c:number,d:number)=>0.5*((2*b)+(-a+c)*u+(2*a-5*b+4*c-d)*u*u+(-a+3*b-3*c+d)*u*u*u)
-    out.push({x:cat(p0.x,p1.x,p2.x,p3.x),y:cat(p0.y,p1.y,p2.y,p3.y)})
+// --------------------------------------------------
+// TRACK GEOMETRY
+// --------------------------------------------------
+
+export function sampleTrack(track: Track, count = 600): Vec[] {
+  const p = track.points
+  const n = p.length
+  const out: Vec[] = []
+
+  for (let i = 0; i < count; i++) {
+    const t = (i / count) * n
+    const j = Math.floor(t)
+    const u = t - j
+
+    const p0 = p[(j - 1 + n) % n]
+    const p1 = p[j % n]
+    const p2 = p[(j + 1) % n]
+    const p3 = p[(j + 2) % n]
+
+    const cat = (
+      a: number,
+      b: number,
+      c: number,
+      d: number
+    ) =>
+      0.5 * (
+        2 * b +
+        (-a + c) * u +
+        (2 * a - 5 * b + 4 * c - d) * u * u +
+        (-a + 3 * b - 3 * c + d) * u * u * u
+      )
+
+    out.push({
+      x: cat(p0.x, p1.x, p2.x, p3.x),
+      y: cat(p0.y, p1.y, p2.y, p3.y)
+    })
   }
+
   return out
 }
-const norm=(v:Vec)=>{const l=Math.hypot(v.x,v.y)||1;return {x:v.x/l,y:v.y/l}}
-const sub=(a:Vec,b:Vec)=>({x:a.x-b.x,y:a.y-b.y})
-const dot=(a:Vec,b:Vec)=>a.x*b.x+a.y*b.y
-const wrap=(a:number)=>Math.atan2(Math.sin(a),Math.cos(a))
-export function nearest(trackPts:Vec[], p:Vec) {
-  let best=Infinity, idx=0, offset=0, tangent={x:1,y:0}
-  for(let i=0;i<trackPts.length;i++){
-    const a=trackPts[i],b=trackPts[(i+1)%trackPts.length],ab=sub(b,a), ap=sub(p,a)
-    const t=Math.max(0,Math.min(1,dot(ap,ab)/(dot(ab,ab)||1)))
-    const q={x:a.x+ab.x*t,y:a.y+ab.y*t}, d=sub(p,q), dist=Math.hypot(d.x,d.y)
-    if(dist<best){best=dist;idx=i;tangent=norm(ab);offset=tangent.x*d.y-tangent.y*d.x}
+
+
+// --------------------------------------------------
+// ARC-LENGTH TRACK GEOMETRY
+// --------------------------------------------------
+
+const geometryCache = new WeakMap<Vec[], TrackGeometry>()
+
+export function buildTrackGeometry(
+  points: Vec[]
+): TrackGeometry {
+  const cached = geometryCache.get(points)
+  if (cached) return cached
+
+  const cumulativeLengths = [0]
+  let totalLength = 0
+
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]
+    const b = points[(i + 1) % points.length]
+
+    const distance = Math.hypot(
+      b.x - a.x,
+      b.y - a.y
+    )
+
+    totalLength += distance
+    cumulativeLengths.push(totalLength)
   }
-  return {idx,offset,tangent,distance:best}
-}
-export function makeCar(trackPts:Vec[]):Car {
-  const p=trackPts[0], q=trackPts[1]
-  return {x:p.x,y:p.y,heading:Math.atan2(q.y-p.y,q.x-p.x),speed:0,yawRate:0,steer:0,throttle:0,brake:0,offTrack:false,progress:0,lap:0,lapTime:0,bestLap:0,lastLap:0,crashed:false}
-}
-export function observe(car:Car, track:Track, pts:Vec[]):Telemetry {
-  const n=nearest(pts,car), idx=n.idx, ahead=[8,18,34,55,80].map(k=>pts[(idx+k)%pts.length])
-  const a=pts[(idx+pts.length-3)%pts.length],b=pts[(idx+3)%pts.length],c=pts[(idx+9)%pts.length]
-  const h1=Math.atan2(b.y-a.y,b.x-a.x),h2=Math.atan2(c.y-b.y,c.x-b.x)
-  return {offset:n.offset,headingError:wrap(car.heading-Math.atan2(n.tangent.y,n.tangent.x)),curvature:wrap(h2-h1)/Math.max(1,Math.hypot(c.x-b.x,c.y-b.y)),lookahead:ahead,lateralAccel:Math.abs(car.yawRate*car.speed),grip:1.35}
-}
-export function step(car:Car, track:Track, pts:Vec[], input:{steer:number;throttle:number;brake:number}, dt:number):Car {
-  const c={...car}, obs=observe(c,track,pts), width=track.width
-  c.steer=Math.max(-1,Math.min(1,input.steer)); c.throttle=Math.max(0,Math.min(1,input.throttle)); c.brake=Math.max(0,Math.min(1,input.brake))
-  const mass=820, wheelbase=2.75, maxSteer=0.48, mu=1.35, g=9.81
-  const accel=c.throttle*8.2-c.brake*17.5-(0.012*c.speed*c.speed)-0.45
-  c.speed=Math.max(0,Math.min(92,c.speed+accel*dt))
-  const steerAngle=c.steer*maxSteer
-  const desiredYaw=c.speed/wheelbase*Math.tan(steerAngle)
-  const maxYaw= c.speed>1 ? mu*g/c.speed : 4
-  c.yawRate=Math.max(-maxYaw,Math.min(maxYaw,desiredYaw))
-  c.heading=wrap(c.heading+c.yawRate*dt)
-  c.x+=Math.cos(c.heading)*c.speed*dt
-  c.y+=Math.sin(c.heading)*c.speed*dt
-  const after=nearest(pts,c)
-  c.offTrack=after.distance>width/2-3
-  if(c.offTrack) c.speed=Math.max(0,c.speed-10*dt)
-  c.progress=after.idx/pts.length
-  c.lapTime+=dt
-  if(car.progress>0.94 && c.progress<0.06 && car.speed>5){
-    c.lap+=1;c.lastLap=c.lapTime;c.bestLap=c.bestLap===0?c.lastLap:Math.min(c.bestLap,c.lastLap);c.lapTime=0
+
+  const geometry = {
+    points,
+    cumulativeLengths,
+    totalLength
   }
-  c.crashed=after.distance>width/2+25
+
+  geometryCache.set(points, geometry)
+
+  return geometry
+}
+
+// Get a point at a specified distance along the circuit.
+// The circuit is closed, so distances wrap around.
+
+export function pointAtDistance(
+  geometry: TrackGeometry,
+  distance: number
+): Vec {
+  const { points, cumulativeLengths, totalLength } = geometry
+
+  const s = (
+    (distance % totalLength) + totalLength
+  ) % totalLength
+
+  let low = 0
+  let high = points.length - 1
+
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+
+    if (cumulativeLengths[mid + 1] < s) {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+
+  const i = low
+  const a = points[i]
+  const b = points[(i + 1) % points.length]
+
+  const segmentLength =
+    cumulativeLengths[i + 1] - cumulativeLengths[i]
+
+  const t = segmentLength > 0
+    ? (s - cumulativeLengths[i]) / segmentLength
+    : 0
+
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t
+  }
+}
+
+// Signed curvature using three points on the track.
+
+export function calculateCurvature(
+  a: Vec,
+  b: Vec,
+  c: Vec
+): number {
+  const ab = Math.hypot(b.x - a.x, b.y - a.y)
+  const bc = Math.hypot(c.x - b.x, c.y - b.y)
+  const ca = Math.hypot(a.x - c.x, a.y - c.y)
+
+  const cross =
+    (b.x - a.x) * (c.y - a.y) -
+    (b.y - a.y) * (c.x - a.x)
+
+  const denominator = ab * bc * ca
+
+  if (denominator < 1e-8) return 0
+
+  return (2 * cross) / denominator
+}
+
+export function curvatureAtDistance(
+  geometry: TrackGeometry,
+  distance: number,
+  window = 8
+): number {
+  const a = pointAtDistance(geometry, distance - window)
+  const b = pointAtDistance(geometry, distance)
+  const c = pointAtDistance(geometry, distance + window)
+
+  return calculateCurvature(a, b, c)
+}
+
+
+const norm = (v: Vec): Vec => {
+  const l = Math.hypot(v.x, v.y) || 1
+  return { x: v.x / l, y: v.y / l }
+}
+
+const sub = (a: Vec, b: Vec): Vec => ({
+  x: a.x - b.x,
+  y: a.y - b.y
+})
+
+const dot = (a: Vec, b: Vec) => a.x * b.x + a.y * b.y
+
+const wrap = (a: number) =>
+  Math.atan2(Math.sin(a), Math.cos(a))
+
+const clamp = (v: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, v))
+
+
+export function nearest(
+  trackPts: Vec[],
+  p: Vec
+): TrackPosition {
+  const geometry = buildTrackGeometry(trackPts)
+
+  let bestDistance = Infinity
+  let bestIndex = 0
+  let bestT = 0
+  let bestPoint: Vec = trackPts[0]
+  let bestTangent: Vec = { x: 1, y: 0 }
+  let bestOffset = 0
+
+  for (let i = 0; i < trackPts.length; i++) {
+    const a = trackPts[i]
+    const b = trackPts[(i + 1) % trackPts.length]
+
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+
+    const lengthSquared = dx * dx + dy * dy
+
+    const t = clamp(
+      (
+        (p.x - a.x) * dx +
+        (p.y - a.y) * dy
+      ) / (lengthSquared || 1),
+      0,
+      1
+    )
+
+    const projected = {
+      x: a.x + t * dx,
+      y: a.y + t * dy
+    }
+
+    const ex = p.x - projected.x
+    const ey = p.y - projected.y
+
+    const distance = Math.hypot(ex, ey)
+
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestIndex = i
+      bestT = t
+      bestPoint = projected
+
+      const length = Math.sqrt(lengthSquared) || 1
+
+      bestTangent = {
+        x: dx / length,
+        y: dy / length
+      }
+
+      // Positive offset means left of track direction.
+      bestOffset =
+        bestTangent.x * ey -
+        bestTangent.y * ex
+    }
+  }
+
+  const segmentLength =
+    geometry.cumulativeLengths[bestIndex + 1] -
+    geometry.cumulativeLengths[bestIndex]
+
+  const s =
+    geometry.cumulativeLengths[bestIndex] +
+    bestT * segmentLength
+
+  const normal = {
+    x: -bestTangent.y,
+    y: bestTangent.x
+  }
+
+  return {
+    idx: bestIndex,
+    offset: bestOffset,
+    tangent: bestTangent,
+    normal,
+    distance: bestDistance,
+    s,
+    progress: s / geometry.totalLength,
+    point: bestPoint,
+    totalLength: geometry.totalLength
+  }
+}
+
+
+// --------------------------------------------------
+// VEHICLE PARAMETERS
+// --------------------------------------------------
+
+export const VEHICLE = {
+  mass: 820,              // kg
+  wheelbase: 2.75,        // m
+  frontAxle: 1.35,        // CG to front axle
+  rearAxle: 1.40,         // CG to rear axle
+  yawInertia: 1350,       // kg m²
+
+  frontCornering: 78000,  // N/rad
+  rearCornering: 82000,   // N/rad
+
+  frontWeight: 0.52,
+  gravity: 9.81,
+
+  maxSteer: 0.48,         // radians
+  maxDriveForce: 9500,    // N
+  maxBrakeForce: 16000,   // N
+
+  dragCoefficient: 0.42,
+  rollingResistance: 120,
+
+  friction: 1.35,
+  maxSpeed: 92             // m/s
+}
+
+// --------------------------------------------------
+// CAR INITIALIZATION
+// --------------------------------------------------
+
+export function makeCar(trackPts: Vec[]): Car {
+  const p = trackPts[0]
+  const q = trackPts[1]
+
+  return {
+    x: p.x,
+    y: p.y,
+    heading: Math.atan2(q.y - p.y, q.x - p.x),
+
+    vx: 0,
+    vy: 0,
+    speed: 0,
+    yawRate: 0,
+
+    steer: 0,
+    throttle: 0,
+    brake: 0,
+
+    offTrack: false,
+    progress: 0,
+    lap: 0,
+    lapTime: 0,
+    bestLap: 0,
+    lastLap: 0,
+    crashed: false
+  }
+}
+
+// --------------------------------------------------
+// OBSERVATION ENGINE
+// --------------------------------------------------
+
+
+export function observe(
+  car: Car,
+  track: Track,
+  pts: Vec[]
+): Telemetry {
+  const position = nearest(pts, car)
+  const geometry = buildTrackGeometry(pts)
+
+  const headingError = wrap(
+    car.heading -
+    Math.atan2(
+      position.tangent.y,
+      position.tangent.x
+    )
+  )
+
+  // Lookahead distances in track coordinate units.
+  const lookaheadDistances = [
+    10, 20, 35, 50, 70
+  ]
+
+  const lookahead = lookaheadDistances.map(
+    d => pointAtDistance(
+      geometry,
+      position.s + d
+    )
+  )
+
+  // Curvature at several future distances.
+  const curvature = curvatureAtDistance(
+    geometry,
+    position.s + 10,
+    8
+  )
+
+  const slipAngle = Math.atan2(
+    car.vy,
+    Math.max(car.vx, 0.1)
+  )
+
+  const lateralAccel = Math.abs(
+    car.yawRate * car.speed
+  )
+
+  const maxLateral =
+    VEHICLE.friction * VEHICLE.gravity
+
+  return {
+    offset: position.offset,
+    headingError,
+    curvature,
+    lookahead,
+    lateralAccel,
+    grip: VEHICLE.friction,
+    slipAngle,
+
+    gripUtilization: clamp(
+      lateralAccel / maxLateral,
+      0,
+      2
+    )
+  }
+}
+
+
+// --------------------------------------------------
+// DYNAMIC BICYCLE MODEL
+// --------------------------------------------------
+
+function integrateVehicle(
+  car: Car,
+  input: DriverInput,
+  dt: number
+) {
+  const v = VEHICLE
+
+  const steer = clamp(input.steer, -1, 1) * v.maxSteer
+  const throttle = clamp(input.throttle, 0, 1)
+  const brake = clamp(input.brake, 0, 1)
+
+  const vx = Math.max(car.vx, 0)
+  const vy = car.vy
+  const r = car.yawRate
+
+  // Static axle loads (load transfer is a future improvement)
+  const frontLoad = v.mass * v.gravity * v.frontWeight
+  const rearLoad = v.mass * v.gravity * (1 - v.frontWeight)
+
+  // Front and rear tyre slip angles
+  const alphaFront =
+    Math.atan2(
+      vy + v.frontAxle * r,
+      Math.max(vx, 0.5)
+    ) - steer
+
+  const alphaRear =
+    Math.atan2(
+      vy - v.rearAxle * r,
+      Math.max(vx, 0.5)
+    )
+
+  // Linear tyre forces with friction saturation
+  const frontLimit = v.friction * frontLoad
+  const rearLimit = v.friction * rearLoad
+
+  const speedFactor = clamp(vx / 3, 0, 1)
+
+  const frontForce = speedFactor * clamp(
+    -v.frontCornering * alphaFront,
+    -frontLimit,
+    frontLimit
+  )
+
+  const rearForce = speedFactor * clamp(
+    -v.rearCornering * alphaRear,
+    -rearLimit,
+    rearLimit
+  )
+
+  // Longitudinal forces
+  const driveForce = throttle * v.maxDriveForce
+  const brakeForce = brake * v.maxBrakeForce
+
+  const drag = v.dragCoefficient * vx * vx
+  const rolling = vx > 0.1 ? v.rollingResistance : 0
+
+  const longitudinalForce =
+    driveForce - brakeForce - drag - rolling
+
+  // Vehicle equations of motion
+  const ax =
+    (
+      longitudinalForce -
+      frontForce * Math.sin(steer)
+    ) / v.mass + vy * r
+
+  const ay =
+    (
+      frontForce * Math.cos(steer) +
+      rearForce
+    ) / v.mass - vx * r
+
+  const yawAcceleration =
+    (
+      v.frontAxle * frontForce * Math.cos(steer) -
+      v.rearAxle * rearForce
+    ) / v.yawInertia
+
+  // Integrate body velocities and yaw
+  car.vx = Math.max(0, Math.min(v.maxSpeed, vx + ax * dt))
+  car.vy = vy + ay * dt
+  car.yawRate += yawAcceleration * dt
+
+  // Low-speed damping prevents numerical drift at rest
+  if (car.vx < 0.5) {
+    car.vy *= Math.exp(-4 * dt)
+    car.yawRate *= Math.exp(-3 * dt)
+  }
+
+  car.speed = Math.hypot(car.vx, car.vy)
+
+  // Convert body velocity into world coordinates
+  const worldVx =
+    car.vx * Math.cos(car.heading) -
+    car.vy * Math.sin(car.heading)
+
+  const worldVy =
+    car.vx * Math.sin(car.heading) +
+    car.vy * Math.cos(car.heading)
+
+  car.x += worldVx * dt
+  car.y += worldVy * dt
+
+  car.heading = wrap(car.heading + car.yawRate * dt)
+
+  car.steer = clamp(input.steer, -1, 1)
+  car.throttle = throttle
+  car.brake = brake
+}
+
+// --------------------------------------------------
+// SIMULATION STEP
+// --------------------------------------------------
+
+export function step(
+  car: Car,
+  track: Track,
+  pts: Vec[],
+  input: DriverInput,
+  dt: number
+): Car {
+  const c = { ...car }
+
+  // Fixed maximum integration interval
+  const maxStep = 1 / 120
+  const steps = Math.max(1, Math.ceil(dt / maxStep))
+  const h = dt / steps
+
+  for (let i = 0; i < steps; i++) {
+    integrateVehicle(c, input, h)
+  }
+
+  const position = nearest(pts, c)
+
+  c.offTrack = position.distance > track.width / 2 - 3
+
+  if (c.offTrack) {
+    // Approximate loss of speed on grass/gravel
+    c.vx *= Math.exp(-1.2 * dt)
+    c.vy *= Math.exp(-1.2 * dt)
+    c.speed = Math.hypot(c.vx, c.vy)
+  }
+
+  c.progress = position.progress
+  c.lapTime += dt
+
+  // Lap transition
+  if (
+    car.progress > 0.94 &&
+    c.progress < 0.06 &&
+    car.speed > 5
+  ) {
+    c.lap += 1
+    c.lastLap = c.lapTime
+
+    c.bestLap =
+      c.bestLap === 0
+        ? c.lastLap
+        : Math.min(c.bestLap, c.lastLap)
+
+    c.lapTime = 0
+  }
+
+  c.crashed = position.distance > track.width / 2 + 25
+
   return c
 }
