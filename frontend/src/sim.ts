@@ -31,6 +31,8 @@ export type Car = {
   lapTime: number
   bestLap: number
   lastLap: number
+  lapStarted: boolean
+  lapArmed: boolean
   crashed: boolean
 }
 
@@ -466,6 +468,8 @@ export function makeCar(trackPts: Vec[]): Car {
     lapTime: 0,
     bestLap: 0,
     lastLap: 0,
+    lapStarted: false,
+    lapArmed: true,
     crashed: false
   }
 }
@@ -656,6 +660,67 @@ function integrateVehicle(
 }
 
 // --------------------------------------------------
+// START / FINISH LINE DETECTION
+// --------------------------------------------------
+
+function crossedStartFinish(
+  previous: Vec,
+  current: Vec,
+  trackPts: Vec[],
+  trackWidth: number
+): boolean {
+  const start = trackPts[0]
+  const before = trackPts[trackPts.length - 1]
+  const after = trackPts[1]
+
+  // Approximate the tangent at the start/finish line.
+  const tangent = norm({
+    x: after.x - before.x,
+    y: after.y - before.y
+  })
+
+  // Signed distance from the start/finish plane.
+  const previousSide = dot(
+    sub(previous, start),
+    tangent
+  )
+
+  const currentSide = dot(
+    sub(current, start),
+    tangent
+  )
+
+  // Only count a forward crossing.
+  if (!(previousSide <= 0 && currentSide > 0)) {
+    return false
+  }
+
+  // Find the intersection with the start/finish plane.
+  const denominator = previousSide - currentSide
+
+  if (Math.abs(denominator) < 1e-8) {
+    return false
+  }
+
+  const t = previousSide / denominator
+
+  const crossingPoint = {
+    x: previous.x + (current.x - previous.x) * t,
+    y: previous.y + (current.y - previous.y) * t
+  }
+
+  // Check that the crossing occurred within track width.
+  const lateralDistance = Math.abs(
+    dot(sub(crossingPoint, start), {
+      x: -tangent.y,
+      y: tangent.x
+    })
+  )
+
+  return lateralDistance <= trackWidth / 2
+}
+
+// --------------------------------------------------
 // SIMULATION STEP
 // --------------------------------------------------
 
@@ -668,7 +733,13 @@ export function step(
 ): Car {
   const c = { ...car }
 
-  // Fixed maximum integration interval
+  // Preserve the previous position for start/finish detection.
+  const previousPosition = {
+    x: c.x,
+    y: c.y
+  }
+
+  // Fixed maximum integration interval.
   const maxStep = 1 / 120
   const steps = Math.max(1, Math.ceil(dt / maxStep))
   const h = dt / steps
@@ -679,34 +750,76 @@ export function step(
 
   const position = nearest(pts, c)
 
-  c.offTrack = position.distance > track.width / 2 - 3
+  // ------------------------------------------------
+  // TRACK BOUNDARIES WITH HYSTERESIS
+  // ------------------------------------------------
+
+  const enterOffTrack = track.width / 2 - 3
+  const exitOffTrack = track.width / 2 - 6
+
+  const offTrackLimit = car.offTrack
+    ? exitOffTrack
+    : enterOffTrack
+
+  c.offTrack = position.distance > offTrackLimit
 
   if (c.offTrack) {
-    // Approximate loss of speed on grass/gravel
+    // Approximate speed loss on grass/gravel.
     c.vx *= Math.exp(-1.2 * dt)
     c.vy *= Math.exp(-1.2 * dt)
     c.speed = Math.hypot(c.vx, c.vy)
   }
 
+  // ------------------------------------------------
+  // TRACK PROGRESS
+  // ------------------------------------------------
+
   c.progress = position.progress
-  c.lapTime += dt
 
-  // Lap transition
-  if (
-    car.progress > 0.94 &&
-    c.progress < 0.06 &&
-    car.speed > 5
-  ) {
-    c.lap += 1
-    c.lastLap = c.lapTime
+  // ------------------------------------------------
+  // LAP TIMING
+  // ------------------------------------------------
 
-    c.bestLap =
-      c.bestLap === 0
+  if (c.lapStarted) {
+    c.lapTime += dt
+  }
+
+  // Rearm after travelling beyond halfway around the circuit.
+  if (c.progress > 0.5) {
+  c.lapArmed = true
+}
+
+  const crossedLine = crossedStartFinish(
+    previousPosition,
+    c,
+    pts,
+    track.width
+  )
+
+  if (crossedLine && c.lapArmed && (!c.lapStarted || c.speed > 5)) {
+    c.lapArmed = false
+
+    if (!c.lapStarted) {
+      // First crossing: begin the first timed lap.
+      c.lapStarted = true
+      c.lap = 0
+      c.lapTime = 0
+    } else {
+      // Subsequent crossing: complete the current lap.
+      c.lastLap = c.lapTime
+      c.lap += 1
+
+      c.bestLap = c.bestLap === 0
         ? c.lastLap
         : Math.min(c.bestLap, c.lastLap)
 
-    c.lapTime = 0
+      c.lapTime = 0
+    }
   }
+
+  // ------------------------------------------------
+  // CRASH DETECTION
+  // ------------------------------------------------
 
   c.crashed = position.distance > track.width / 2 + 25
 

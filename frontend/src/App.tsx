@@ -129,7 +129,31 @@ export default function App() {
           />
         </div>
 
-        <div className="panel-section"><div className="section-heading">SESSION</div><div className="session-row"><span>Current lap</span><b>{car.lap + 1}</b></div><div className="session-row"><span>Lap time</span><b className="mono">{fmt(car.lapTime)}</b></div><div className="session-row"><span>Best lap</span><b className="mono">{fmt(car.bestLap)}</b></div><div className="session-row"><span>Track position</span><b>{Math.round(car.progress * 100)}%</b></div><div className="session-row"><span>Track status</span><b className={car.offTrack ? 'warning' : 'good'}>{car.offTrack ? 'OFF TRACK' : 'ON TRACK'}</b></div></div>
+        <div className="panel-section">
+          <div className="section-heading">SESSION</div>
+          <div className="session-row">
+            <span>Current lap</span>
+            <b>{car.lap + 1}</b>
+          </div>
+          <div className="session-row">
+            <span>Lap time</span>
+            <b className="mono">{car.lapStarted ? car.lapTime.toFixed(2) + ' s' : 'OUT LAP'}</b>
+          </div>
+          <div className="session-row">
+            <span>Best lap</span>
+            <b className="mono">{fmt(car.bestLap)}</b>
+          </div>
+          <div className="session-row">
+            <span>Track position</span>
+            <b>{Math.round(car.progress * 100)}%</b>
+          </div>
+          <div className="session-row">
+            <span>Track status</span>
+            <b className={car.offTrack ? 'warning' : 'good'}>
+              {car.offTrack ? 'OFF TRACK' : 'ON TRACK'}
+            </b>
+          </div>
+        </div>
 
         <div className="panel-section">
           <div className="section-heading">
