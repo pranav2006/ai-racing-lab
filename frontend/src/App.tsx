@@ -1,9 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Bot, CarFront, ChevronDown, CircleHelp, Gauge, Pause, Play, RotateCcw, Settings2, Trophy, Zap } from 'lucide-react'
-import { TRACKS, sampleTrack, makeCar, step, observe, type Car, type Track, type Vec, buildTrackGeometry } from './sim'
+import {
+  TRACKS,
+  sampleTrack,
+  makeCar,
+  step,
+  observe,
+  observeDriver,
+  generateRacingLine,
+  getAIDriverInput,
+  type Car,
+  type Track,
+  type Vec,
+  buildTrackGeometry
+} from './sim'
 
-function fmt(t: number) { if (!t || !Number.isFinite(t)) return '--:--.---'; const m = Math.floor(t / 60), s = t % 60; return `${String(m).padStart(2, '0')}:${s.toFixed(3).padStart(6, '0')}` }
-function draw(ctx: CanvasRenderingContext2D, w: number, h: number, track: Track, pts: Vec[], car: Car, showLine: boolean, camera: boolean) {
+function fmt(t: number) {
+  if (!Number.isFinite(t) || t <= 0) return '--:--.---'
+
+  const minutes = Math.floor(t / 60)
+  const seconds = t % 60
+
+  return `${minutes}:${seconds.toFixed(3).padStart(6, '0')}`
+}
+function draw(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  track: Track,
+  pts: Vec[],
+  racingLine: Vec[],
+  car: Car,
+  showLine: boolean,
+  camera: boolean
+) {
   ctx.clearRect(0, 0, w, h)
   ctx.fillStyle = '#0c121b'; ctx.fillRect(0, 0, w, h)
   const scale = Math.min(w / 760, h / 570) * 0.91
@@ -23,9 +53,18 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, track: Track,
   ctx.save(); ctx.translate(start.x, start.y); ctx.rotate(ang); ctx.fillStyle = '#e8edf5'; ctx.fillRect(-3, -track.width * scale / 2, 6, track.width * scale); ctx.restore()
   if (showLine) {
     ctx.beginPath()
-    for (let i = 0; i < pts.length; i += 4) { const p = tr(pts[i]); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y) }
-    ctx.closePath(); ctx.strokeStyle = 'rgba(56,189,248,.65)'; ctx.lineWidth = 2; ctx.setLineDash([4, 7]); ctx.stroke(); ctx.setLineDash([])
-  }
+
+    for (let i = 0; i < racingLine.length; i += 2) {
+      const p = tr(racingLine[i])
+      i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)
+    }
+
+    ctx.closePath()
+    ctx.strokeStyle = 'rgba(56,189,248,.95)'
+    ctx.lineWidth = 2.5
+    ctx.setLineDash([])
+    ctx.stroke()
+}
   const p = tr(car)
   ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(car.heading)
   ctx.shadowColor = '#000'; ctx.shadowBlur = 14
@@ -38,6 +77,10 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, track: Track,
 }
 export default function App() {
   const [trackId, setTrackId] = useState(TRACKS[0].id), track = TRACKS.find(t => t.id === trackId)!, pts = useMemo(() => sampleTrack(track), [track])
+  const racingLine = useMemo(
+  () => generateRacingLine(pts, track.width),
+  [pts, track.width]
+)
   const [car, setCar] = useState<Car>(() => makeCar(sampleTrack(TRACKS[0])))
   const [running, setRunning] = useState(false), [showLine, setShowLine] = useState(false), [camera, setCamera] = useState(false)
   const [mode, setMode] = useState<'human' | 'ai'>('human')
@@ -54,27 +97,103 @@ export default function App() {
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
   }, [])
   useEffect(() => {
-    let last = performance.now(), frames = 0, stamp = last
+    let last = performance.now()
+    let frames = 0
+    let stamp = last
+
     const loop = (now: number) => {
-      const dt = Math.min((now - last) / 1000, 0.04); last = now
+      const dt = Math.min((now - last) / 1000, 0.04)
+      last = now
+
       if (running) {
         const k = keysRef.current
-        const input = { steer: (k.a || k.arrowleft ? -1 : 0) + (k.d || k.arrowright ? 1 : 0), throttle: k.w || k.arrowup ? 1 : 0, brake: k.s || k.arrowdown ? 1 : 0 }
-        const c = step(carRef.current, track, pts, input, dt); carRef.current = c; setCar(c)
+
+        const humanInput = {
+          steer:
+            (k.a || k.arrowleft ? -1 : 0) +
+            (k.d || k.arrowright ? 1 : 0),
+
+          throttle: k.w || k.arrowup ? 1 : 0,
+          brake: k.s || k.arrowdown ? 1 : 0
+        }
+
+        const currentCar = carRef.current
+
+        const input =
+          mode === 'ai'
+            ? getAIDriverInput(
+                currentCar,
+                observeDriver(currentCar, track, pts, racingLine)
+              )
+            : humanInput
+
+        const nextCar = step(currentCar, track, pts, input, dt)
+
+        carRef.current = nextCar
+        setCar(nextCar)
       }
+
       const el = canvas.current
-      if (el) { const rect = el.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2); if (el.width !== Math.round(rect.width * dpr) || el.height !== Math.round(rect.height * dpr)) { el.width = Math.round(rect.width * dpr); el.height = Math.round(rect.height * dpr) } const ctx = el.getContext('2d'); if (ctx) { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); draw(ctx, rect.width, rect.height, track, pts, carRef.current, showLine, camera) } }
-      frames++; if (now - stamp > 1000) { setFps(frames); frames = 0; stamp = now }
+
+      if (el) {
+        const rect = el.getBoundingClientRect()
+        const dpr = Math.min(window.devicePixelRatio || 1, 2)
+
+        if (
+          el.width !== Math.round(rect.width * dpr) ||
+          el.height !== Math.round(rect.height * dpr)
+        ) {
+          el.width = Math.round(rect.width * dpr)
+          el.height = Math.round(rect.height * dpr)
+        }
+
+        const ctx = el.getContext('2d')
+
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+          draw(
+            ctx,
+            rect.width,
+            rect.height,
+            track,
+            pts,
+            racingLine,
+            carRef.current,
+            showLine,
+            camera
+          )
+        }
+      }
+
+      frames++
+
+      if (now - stamp > 1000) {
+        setFps(frames)
+        frames = 0
+        stamp = now
+      }
+
       raf.current = requestAnimationFrame(loop)
     }
-    raf.current = requestAnimationFrame(loop); return () => cancelAnimationFrame(raf.current)
-  }, [running, track, pts, showLine, camera])
+
+    raf.current = requestAnimationFrame(loop)
+
+    return () => cancelAnimationFrame(raf.current)
+  }, [running, track, pts, racingLine, showLine, camera, mode])
   const obs = observe(car, track, pts)
+
+  const aiObs = observeDriver(
+    car,
+    track,
+    pts,
+    racingLine
+  )
   const speed = car.speed * 3.6
   return <div className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark"><CarFront size={21} /></div><div><div className="brand-name">AI RACING <span>LAB</span></div><div className="brand-sub">AUTONOMOUS MOTORSPORT RESEARCH</div></div></div>
-      <div className="top-status"><span className="live-dot" /><span>SIMULATION CORE</span><b>v0.1.0</b></div>
+      <div className="top-status"><span className="live-dot" /><span>SIMULATION CORE</span><b>v0.3.0</b></div>
     </header>
     <main className="layout">
       <section className="main-column">
@@ -83,10 +202,32 @@ export default function App() {
           <div className="track-select"><label>SELECT CIRCUIT</label><select value={trackId} onChange={e => setTrackId(e.target.value)}>{TRACKS.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select><ChevronDown size={15} /></div>
           <div className="toolbar-actions"><button className={showLine ? 'active' : ''} onClick={() => setShowLine(v => !v)}> <span className="line-icon" /> Racing line</button><button className={camera ? 'active' : ''} onClick={() => setCamera(v => !v)}>◎ Follow car</button></div>
         </div>
-        <div className="canvas-wrap"><canvas ref={canvas} /><div className="canvas-label"><span className="live-dot" /> LIVE VIEW <span>·</span> {track.name.toUpperCase()}</div><div className="canvas-coords">X {car.x.toFixed(0)} · Y {car.y.toFixed(0)}</div><div className="canvas-help">WASD / ARROWS TO DRIVE</div></div>
+        <div className="canvas-wrap"><canvas ref={canvas} /><div className="canvas-label"><span className="live-dot" /> LIVE VIEW <span>·</span> {track.name.toUpperCase()}</div><div className="canvas-coords">X {car.x.toFixed(0)} · Y {car.y.toFixed(0)}</div><div className="canvas-help">{mode === 'ai' ? 'AUTONOMOUS DRIVER ACTIVE': 'WASD / ARROWS TO DRIVE'}</div></div>
         <div className="control-row">
           <div className="primary-controls"><button className="start-btn" onClick={() => setRunning(v => !v)}>{running ? <Pause size={16} /> : <Play size={16} fill="currentColor" />}{running ? 'Pause' : 'Start driving'}</button><button className="icon-btn" onClick={reset} title="Reset car"><RotateCcw size={16} /></button></div>
-          <div className="drive-mode"><span>DRIVER</span><button className={mode === 'human' ? 'selected' : ''} onClick={() => setMode('human')}>Human</button><button className={mode === 'ai' ? 'selected' : ''} onClick={() => setMode('ai')}> <Bot size={14} /> AI <small>SOON</small></button></div>
+          <div className="drive-mode">
+            <span>DRIVER</span>
+
+            <button
+              className={mode === 'human' ? 'selected' : ''}
+              onClick={() => {
+                setMode('human')
+                setKeys({})
+              }}
+            >
+              Human
+            </button>
+
+            <button
+              className={mode === 'ai' ? 'selected' : ''}
+              onClick={() => {
+                setMode('ai')
+                setKeys({})
+              }}
+            >
+              <Bot size={14} /> AI
+            </button>
+          </div>
         </div>
         <div className="track-description"><div className="track-icon"><Zap size={17} /></div><div><b>{track.name}</b><p>{track.description}</p></div><div className="track-width">WIDTH <b>{track.width} m</b></div></div>
       </section>
@@ -137,11 +278,15 @@ export default function App() {
           </div>
           <div className="session-row">
             <span>Lap time</span>
-            <b className="mono">{car.lapStarted ? car.lapTime.toFixed(2) + ' s' : 'OUT LAP'}</b>
+            <b className="mono">{fmt(car.lapStarted ? car.lapTime : 0)}</b>
           </div>
           <div className="session-row">
             <span>Best lap</span>
             <b className="mono">{fmt(car.bestLap)}</b>
+          </div>
+          <div className="session-row">
+            <span>Last lap</span>
+            <b className="mono">{fmt(car.lastLap)}</b>
           </div>
           <div className="session-row">
             <span>Track position</span>
@@ -219,6 +364,28 @@ export default function App() {
           <div className="session-row">
             <span>Lookahead samples</span>
             <b>5 points</b>
+          </div>
+
+          <div className="session-row">
+            <span>AI target X</span>
+            <b className="mono">{aiObs.targetPoint.x.toFixed(1)}</b>
+          </div>
+
+          <div className="session-row">
+            <span>AI target Y</span>
+            <b className="mono">{aiObs.targetPoint.y.toFixed(1)}</b>
+          </div>
+
+          <div className="session-row">
+            <span>Target curvature</span>
+            <b className="mono">{aiObs.targetCurvature.toFixed(4)}</b>
+          </div>
+
+          <div className="session-row">
+            <span>Target heading</span>
+            <b className="mono">
+              {(aiObs.targetHeading * 180 / Math.PI).toFixed(1)}°
+            </b>
           </div>
         </div>
 

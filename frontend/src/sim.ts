@@ -71,6 +71,20 @@ export type TrackPosition = {
   totalLength: number
 }
 
+export type DriverObservation = {
+  offset: number
+  headingError: number
+  speed: number
+  lateralAccel: number
+  slipAngle: number
+  gripUtilization: number
+
+  targetPoint: Vec
+  targetHeading: number
+  targetDistance: number
+  targetCurvature: number
+}
+
 // --------------------------------------------------
 // TRACK DEFINITIONS
 // --------------------------------------------------
@@ -304,6 +318,91 @@ export function curvatureAtDistance(
   return calculateCurvature(a, b, c)
 }
 
+// --------------------------------------------------
+// RACING LINE GENERATION
+// --------------------------------------------------
+
+export function generateRacingLine(
+  pts: Vec[],
+  trackWidth: number,
+  iterations = 100
+): Vec[] {
+  const n = pts.length
+
+  if (n < 5) return pts.map(p => ({ ...p }))
+
+  const offsets = new Array(n).fill(0)
+
+  const tangents = pts.map((p, i) => {
+    const prev = pts[(i - 1 + n) % n]
+    const next = pts[(i + 1) % n]
+
+    return norm(sub(next, prev))
+  })
+
+  const normals = tangents.map(t => ({
+    x: -t.y,
+    y: t.x
+  }))
+
+  const limit = trackWidth * 0.38
+
+  for (let iteration = 0; iteration < iterations; iteration++) {
+    const updated = offsets.slice()
+
+    for (let i = 0; i < n; i++) {
+      const prev = (i - 1 + n) % n
+      const next = (i + 1) % n
+
+      const current = {
+        x: pts[i].x + normals[i].x * offsets[i],
+        y: pts[i].y + normals[i].y * offsets[i]
+      }
+
+      const previous = {
+        x: pts[prev].x + normals[prev].x * offsets[prev],
+        y: pts[prev].y + normals[prev].y * offsets[prev]
+      }
+
+      const following = {
+        x: pts[next].x + normals[next].x * offsets[next],
+        y: pts[next].y + normals[next].y * offsets[next]
+      }
+
+      const midpoint = {
+        x: (previous.x + following.x) / 2,
+        y: (previous.y + following.y) / 2
+      }
+
+      const correction = dot(
+        sub(midpoint, current),
+        normals[i]
+      )
+
+      updated[i] = clamp(
+        offsets[i] + correction * 0.12,
+        -limit,
+        limit
+      )
+    }
+
+    // Smooth neighbouring offsets to avoid abrupt changes.
+    for (let i = 0; i < n; i++) {
+      const prev = (i - 1 + n) % n
+      const next = (i + 1) % n
+
+      offsets[i] =
+        updated[i] * 0.5 +
+        updated[prev] * 0.25 +
+        updated[next] * 0.25
+    }
+  }
+
+  return pts.map((p, i) => ({
+    x: p.x + normals[i].x * offsets[i],
+    y: p.y + normals[i].y * offsets[i]
+  }))
+}
 
 const norm = (v: Vec): Vec => {
   const l = Math.hypot(v.x, v.y) || 1
@@ -543,6 +642,124 @@ export function observe(
   }
 }
 
+// --------------------------------------------------
+// AI DRIVER OBSERVATIONS
+// --------------------------------------------------
+
+export function observeDriver(
+  car: Car,
+  track: Track,
+  pts: Vec[],
+  racingLine: Vec[]
+): DriverObservation {
+  const base = observe(car, track, pts)
+
+  const position = nearest(racingLine, car)
+  const geometry = buildTrackGeometry(racingLine)
+
+  // Speed-dependent lookahead.
+  const targetDistance = clamp(
+    15 + car.speed * 0.35,
+    15,
+    55
+  )
+
+  const targetPoint = pointAtDistance(
+    geometry,
+    position.s + targetDistance
+  )
+
+  const targetHeading = Math.atan2(
+    targetPoint.y - car.y,
+    targetPoint.x - car.x
+  )
+
+  const targetCurvature = curvatureAtDistance(
+    geometry,
+    position.s + targetDistance,
+    8
+  )
+
+  return {
+    offset: base.offset,
+    headingError: base.headingError,
+    speed: car.speed,
+    lateralAccel: base.lateralAccel,
+    slipAngle: base.slipAngle,
+    gripUtilization: base.gripUtilization,
+
+    targetPoint,
+    targetHeading,
+    targetDistance,
+    targetCurvature
+  }
+}
+
+// --------------------------------------------------
+// BASELINE AUTONOMOUS DRIVER
+// Pure pursuit steering + curvature-based speed control
+// --------------------------------------------------
+
+export function getAIDriverInput(
+  car: Car,
+  observation: DriverObservation
+): DriverInput {
+  const dx = observation.targetPoint.x - car.x
+  const dy = observation.targetPoint.y - car.y
+
+  // Target position in the car's local coordinate frame.
+  const cos = Math.cos(car.heading)
+  const sin = Math.sin(car.heading)
+
+  const lateral = -dx * sin + dy * cos
+  const forward = dx * cos + dy * sin
+
+  const lookaheadSquared = Math.max(
+    forward * forward + lateral * lateral,
+    1
+  )
+
+  // Pure pursuit: calculate the curvature needed to reach the target.
+  const desiredCurvature =
+    (2 * lateral) / lookaheadSquared
+
+  const steeringAngle = Math.atan(
+    VEHICLE.wheelbase * desiredCurvature
+  )
+
+  const steer = clamp(
+    steeringAngle / VEHICLE.maxSteer,
+    -1,
+    1
+  )
+
+  // Reduce target speed as upcoming curvature increases.
+  const curvature = Math.max(
+    Math.abs(observation.targetCurvature),
+    Math.abs(desiredCurvature),
+    0.0005
+  )
+
+  const targetSpeed = clamp(
+    Math.sqrt(
+      (VEHICLE.friction * VEHICLE.gravity * 0.65) /
+      curvature
+    ),
+    12,
+    48
+  )
+
+  const speedError = targetSpeed - car.speed
+
+  const throttle = clamp(speedError * 0.18, 0, 1)
+  const brake = clamp(-speedError * 0.12, 0, 1)
+
+  return {
+    steer,
+    throttle,
+    brake
+  }
+}
 
 // --------------------------------------------------
 // DYNAMIC BICYCLE MODEL
